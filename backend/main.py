@@ -2,6 +2,7 @@
 from fastapi import FastAPI
 from document_processing.pdf_reader import extract_text_from_pdf
 from document_processing.information_extractor import extract_geological_information
+from document_processing.data_validator import validate_geological_information
 # Create the GEO NEXUS AI application
 app = FastAPI(
     title="GEO NEXUS AI",
@@ -138,12 +139,20 @@ async def analyze_document(file: UploadFile = File(...)):
         geological_info = extract_geological_information(
             extracted_text
         )
+        # Validate extracted geological information
+        validation_issues = validate_geological_information(
+             geological_info
+        )
 
         return {
-            "filename": file.filename,
-            "geological_information": geological_info,
-            "message": "Document analyzed successfully!"
-        }
+    "filename": file.filename,
+    "geological_information": geological_info,
+    "validation_status": (
+        "Passed" if not validation_issues else "Warnings Found"
+    ),
+    "validation_issues": validation_issues,
+    "message": "Document analyzed successfully!"
+}
 
     except Exception as error:
         raise HTTPException(
