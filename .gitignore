@@ -8,3 +8,13 @@ __pycache__/
 
 # Uploaded geological documents
 datasets/uploads/
+
+# Generated PDF reports
+reports/generated/
+
+# Environment variables and secrets
+.env
+.env.*
+
+# IDE and editor files
+.vscode/
