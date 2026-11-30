@@ -1,3 +1,4 @@
+
 import re
 
 
@@ -6,37 +7,36 @@ def extract_geological_information(text):
     information = {
         "location": None,
         "mineral": None,
-        "survey_date": None
+        "survey_date": None,
+        "borehole_id": None,
+        "depth": None,
+        "rock_type": None,
+        "formation": None,
+        "latitude": None,
+        "longitude": None
     }
 
-    # Extract location
-    location = re.search(
-        r"Location:\s*(.+)",
-        text,
-        re.IGNORECASE
-    )
+    field_patterns = {
+        "location": r"Location:\s*(.+)",
+        "mineral": r"Mineral:\s*(.+)",
+        "survey_date": r"Survey Date:\s*(.+)",
+        "borehole_id": r"Borehole ID:\s*(.+)",
+        "depth": r"Depth:\s*(.+)",
+        "rock_type": r"Rock Type:\s*(.+)",
+        "formation": r"Formation:\s*(.+)",
+        "latitude": r"Latitude:\s*(.+)",
+        "longitude": r"Longitude:\s*(.+)"
+    }
 
-    if location:
-        information["location"] = location.group(1).strip()
+    for field, pattern in field_patterns.items():
 
-    # Extract mineral
-    mineral = re.search(
-        r"Mineral:\s*(.+)",
-        text,
-        re.IGNORECASE
-    )
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        )
 
-    if mineral:
-        information["mineral"] = mineral.group(1).strip()
-
-    # Extract survey date
-    survey_date = re.search(
-        r"Survey Date:\s*(.+)",
-        text,
-        re.IGNORECASE
-    )
-
-    if survey_date:
-        information["survey_date"] = survey_date.group(1).strip()
+        if match:
+            information[field] = match.group(1).strip()
 
     return information
