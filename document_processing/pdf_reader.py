@@ -1,22 +1,19 @@
-import fitz
-from pathlib import Path
+from pypdf import PdfReader
 
 
 def extract_text_from_pdf(file_path):
 
     # Open the PDF document
-    document = fitz.open(file_path)
+    reader = PdfReader(file_path)
 
     extracted_text = ""
 
     # Read each page
-    for page_number, page in enumerate(document, start=1):
+    for page_number, page in enumerate(reader.pages, start=1):
 
-        page_text = page.get_text()
+        page_text = page.extract_text() or ""
 
         extracted_text += f"\n--- Page {page_number} ---\n"
         extracted_text += page_text
-
-    document.close()
 
     return extracted_text

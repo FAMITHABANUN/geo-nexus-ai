@@ -1,6 +1,7 @@
 
 from fastapi import FastAPI
 from document_processing.pdf_reader import extract_text_from_pdf
+from document_processing.information_extractor import extract_geological_information
 # Create the GEO NEXUS AI application
 app = FastAPI(
     title="GEO NEXUS AI",
@@ -115,4 +116,40 @@ async def extract_pdf_text(file: UploadFile = File(...)):
 
     finally:
         await file.close()
+@app.post("/analyze-document")
+async def analyze_document(file: UploadFile = File(...)):
 
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are allowed."
+        )
+
+    temp_path = UPLOAD_DIR / file.filename
+
+    try:
+        with temp_path.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        # Read PDF text
+        extracted_text = extract_text_from_pdf(temp_path)
+
+        # Identify geological information
+        geological_info = extract_geological_information(
+            extracted_text
+        )
+
+        return {
+            "filename": file.filename,
+            "geological_information": geological_info,
+            "message": "Document analyzed successfully!"
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document analysis failed: {str(error)}"
+        )
+
+    finally:
+        await file.close()
