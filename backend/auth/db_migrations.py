@@ -1,12 +1,8 @@
-
 """Additive, idempotent schema migrations for GEO NEXUS AI.
 
-Migrations are safe to run repeatedly. They create missing tables and
-add missing columns without dropping or rewriting existing data.
-
-Phase 2 additions:
-* registers and creates the extracted_facts table;
-* preserves existing analysis_records and geological_information data.
+Migrations create missing tables and add missing columns without dropping
+or rewriting existing data. SQLite retains its database triggers; PostgreSQL
+uses portable catalog inspection and application-level administrator guards.
 """
 
 from __future__ import annotations
@@ -15,7 +11,7 @@ import logging
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from backend.auth.database import Base
 from backend.auth import models  # noqa: F401 (registers Phase 1 ORM tables)
@@ -26,7 +22,6 @@ from backend.models import DocumentPage, ExtractedFact  # noqa: F401 (Phase 2 OR
 logger = logging.getLogger("geo_nexus.migrations")
 
 
-# Prevent the database from being left without an active administrator.
 ACTIVE_ADMIN_OTHER_THAN_OLD = (
     "(SELECT COUNT(*) FROM users "
     "WHERE UPPER(role) = 'ADMINISTRATOR' AND is_active = 1 "
@@ -61,10 +56,7 @@ TRIGGERS = {
 
 
 def _column_names(engine: Engine, table: str) -> set[str]:
-    return {
-        column["name"]
-        for column in inspect(engine).get_columns(table)
-    }
+    return {column["name"] for column in inspect(engine).get_columns(table)}
 
 
 def _add_column_if_missing(
@@ -77,14 +69,19 @@ def _add_column_if_missing(
     if column in _column_names(engine, table):
         return
 
+    # PostgreSQL supports IF NOT EXISTS. SQLite does not, so its pre-check
+    # and duplicate-column recovery remain in place.
+    if engine.dialect.name == "postgresql":
+        statement = f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}"
+    else:
+        statement = f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"
+
     try:
         with engine.begin() as connection:
-            connection.execute(
-                text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
-            )
-    except OperationalError as error:
-        # Another worker may have added the column concurrently.
-        if "duplicate column name" not in str(error).lower():
+            connection.execute(text(statement))
+    except (OperationalError, ProgrammingError) as error:
+        message = str(error).lower()
+        if "duplicate column" not in message and "already exists" not in message:
             raise
         return
 
@@ -92,14 +89,11 @@ def _add_column_if_missing(
 
 
 def _index_exists(engine: Engine, name: str) -> bool:
-    with engine.connect() as connection:
-        return connection.execute(
-            text(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type = 'index' AND name = :name"
-            ),
-            {"name": name},
-        ).first() is not None
+    inspector = inspect(engine)
+    for table in inspector.get_table_names():
+        if any(index.get("name") == name for index in inspector.get_indexes(table)):
+            return True
+    return False
 
 
 def _create_unique_index(
@@ -126,8 +120,26 @@ def _create_unique_index(
         actions.append(message)
         return
 
-    with engine.begin() as connection:
-        connection.execute(text(create_sql))
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(create_sql))
+    except (IntegrityError, OperationalError, ProgrammingError) as error:
+        # Do not delete or rewrite duplicate records. A concurrent migration
+        # may also have created the same index after our initial inspection.
+        if _index_exists(engine, name):
+            return
+        if isinstance(error, IntegrityError):
+            with engine.connect() as connection:
+                duplicates = connection.execute(text(duplicate_sql)).fetchall()
+            if duplicates:
+                message = (
+                    f"SKIPPED unique index {name}: duplicate {description} "
+                    "values appeared during migration; no rows were changed."
+                )
+                logger.error(message)
+                actions.append(message)
+                return
+        raise
 
     actions.append(f"created unique index {name}")
 
@@ -160,11 +172,9 @@ def apply_migrations(engine: Engine) -> list[str]:
     """Apply pending migrations and return a list of changes."""
 
     actions: list[str] = []
-
     existing_tables = set(inspect(engine).get_table_names())
 
-    # Creates only missing ORM tables. Existing tables and their rows
-    # are not dropped or replaced.
+    # Creates only missing ORM tables; existing rows and tables are retained.
     Base.metadata.create_all(bind=engine, checkfirst=True)
     THROTTLE_METADATA.create_all(bind=engine, checkfirst=True)
 
@@ -183,15 +193,9 @@ def apply_migrations(engine: Engine) -> list[str]:
     _add_column_if_missing(
         engine, "analysis_records", "ai_analysis", "JSON", actions
     )
-
     _add_column_if_missing(
-        engine,
-        "users",
-        "token_version",
-        "INTEGER NOT NULL DEFAULT 0",
-        actions,
+        engine, "users", "token_version", "INTEGER NOT NULL DEFAULT 0", actions
     )
-
     _add_column_if_missing(
         engine,
         "login_throttles",
@@ -210,7 +214,6 @@ def apply_migrations(engine: Engine) -> list[str]:
         "email",
         actions,
     )
-
     _create_unique_index(
         engine,
         "ux_analysis_records_report_id",
@@ -222,16 +225,49 @@ def apply_migrations(engine: Engine) -> list[str]:
         actions,
     )
 
-    for name, ddl in TRIGGERS.items():
-        _create_trigger_if_missing(engine, name, ddl, actions)
+    # SQLite trigger syntax is not portable. PostgreSQL's last-admin rule
+    # must be enforced by the serialized application transaction layer.
+    if engine.dialect.name == "sqlite":
+        for name, ddl in TRIGGERS.items():
+            _create_trigger_if_missing(engine, name, ddl, actions)
 
     return actions
 
 
 def find_foreign_key_violations(engine: Engine) -> list[tuple]:
-    """Report, but never repair, foreign-key violations."""
+    """Report existing FK violations where supported; never repair data."""
 
-    with engine.connect() as connection:
-        return connection.execute(
-            text("PRAGMA foreign_key_check")
-        ).fetchall()
+    if engine.dialect.name == "sqlite":
+        with engine.connect() as connection:
+            return connection.execute(
+                text("PRAGMA foreign_key_check")
+            ).fetchall()
+
+    # PostgreSQL enforces declared foreign keys on writes. Check the known
+    # application relationships as a defensive audit of pre-existing rows.
+    if engine.dialect.name == "postgresql":
+        checks = (
+            ("analysis_records", "user_id", "users", "id"),
+            ("document_pages", "analysis_id", "analysis_records", "id"),
+            ("extracted_facts", "analysis_id", "analysis_records", "id"),
+            ("password_reset_tokens", "user_id", "users", "id"),
+        )
+        violations: list[tuple] = []
+        inspector = inspect(engine)
+        existing = set(inspector.get_table_names())
+        with engine.connect() as connection:
+            for child, child_key, parent, parent_key in checks:
+                if child not in existing or parent not in existing:
+                    continue
+                rows = connection.execute(text(
+                    f"SELECT '{child}', child.id, child.{child_key} "
+                    f"FROM {child} AS child "
+                    f"LEFT JOIN {parent} AS parent "
+                    f"ON child.{child_key} = parent.{parent_key} "
+                    f"WHERE child.{child_key} IS NOT NULL "
+                    f"AND parent.{parent_key} IS NULL"
+                )).fetchall()
+                violations.extend(rows)
+        return violations
+
+    return []
