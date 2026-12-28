@@ -1,0 +1,20 @@
+
+import sqlite3
+
+from backend.auth.database import DATABASE_PATH
+
+connection = sqlite3.connect(DATABASE_PATH)
+
+rows = connection.execute("""
+    SELECT name, sql
+    FROM sqlite_master
+    WHERE type = 'index'
+    AND tbl_name = 'users'
+""").fetchall()
+
+print("USER DATABASE INDEXES:")
+
+for row in rows:
+    print(row)
+
+connection.close()

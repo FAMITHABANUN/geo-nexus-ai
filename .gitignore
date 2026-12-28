@@ -1,10 +1,33 @@
-
-# Python virtual environment
+﻿
+# Python virtual environments
 venv/
+.venv/
 
-# Python cache files
+# Python cache
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Node dependencies and build output
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.db.bak*
+*.bak
 
 # Uploaded geological documents
 datasets/uploads/
@@ -12,9 +35,49 @@ datasets/uploads/
 # Generated PDF reports
 reports/generated/
 
-# Environment variables and secrets
-.env
-.env.*
+# Logs and temporary files
+*.log
+temp/
+tmp/
 
 # IDE and editor files
 .vscode/
+.kilo/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Local environment files (keep only the root example template)
+.env
+.env.*
+!.env.example
+
+# Local backups and previous working copies
+*.backup*
+*.before-*
+*_BACKUP_*/
+*_backup_*/
+
+# Temporary source archives and duplicate source parts
+*.zip
+GEO_SOURCE_PARTS/
+
+# Additional generated files
+*.tmp
+*.temp
+
+
+# Local backup copies that must not enter the public repository
+*.logo-backup
+*.getting-started-backup
+*.researcher-dashboard-backup
+
+# Legacy root-level test scripts (active tests are in tests/)
+/test_*.py
+
+# Large OCR language models are installed separately
+/tessdata/*.traineddata
+
+# Temporary README review backups
+/README.md.before_*
