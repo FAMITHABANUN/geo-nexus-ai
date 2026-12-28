@@ -15,6 +15,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
@@ -88,14 +89,23 @@ def begin_admin_update_transaction(
     current_admin_id: int
 ) -> User:
     """
-    Acquire SQLite's write lock before checking administrator state.
+    Serialize administrator mutations before checking the active-admin count.
 
-    BEGIN IMMEDIATE prevents another writer from changing administrator
-    records between the active-admin count and the requested update.
+    SQLite uses BEGIN IMMEDIATE. PostgreSQL uses one transaction-scoped
+    advisory lock shared by role and status changes.
     """
 
     try:
-        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        db.rollback()
+        connection = db.connection()
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        elif connection.dialect.name == "postgresql":
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(72623859790382856)")
+            )
+        else:
+            raise RuntimeError("Unsupported database dialect for administrator updates.")
 
     except OperationalError as exc:
         db.rollback()
@@ -328,7 +338,16 @@ def reset_password(
     try:
         # Serialize reset attempts so a token cannot be used concurrently.
         db.rollback()
-        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        connection = db.connection()
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        elif connection.dialect.name == "postgresql":
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"password-reset-token:{token_hash}"},
+            )
+        else:
+            raise RuntimeError("Unsupported database dialect for password reset.")
 
         reset_record = db.query(PasswordResetToken).filter(
             PasswordResetToken.token_hash == token_hash,
