@@ -1,4 +1,4 @@
-"""Additive, idempotent schema migrations for GEO NEXUS AI.
+﻿"""Additive, idempotent schema migrations for GEO NEXUS AI.
 
 Migrations create missing tables and add missing columns without dropping
 or rewriting existing data. SQLite retains its database triggers; PostgreSQL
@@ -89,12 +89,43 @@ def _add_column_if_missing(
 
 
 def _index_exists(engine: Engine, name: str) -> bool:
+    """Check index existence without relying on expression-index reflection."""
+
+    with engine.connect() as connection:
+        if engine.dialect.name == "sqlite":
+            result = connection.execute(
+                text("""
+                    SELECT 1
+                    FROM sqlite_master
+                    WHERE type = 'index' AND name = :name
+                    LIMIT 1
+                """),
+                {"name": name},
+            ).first()
+            return result is not None
+
+        if engine.dialect.name == "postgresql":
+            result = connection.execute(
+                text("""
+                    SELECT 1
+                    FROM pg_indexes
+                    WHERE schemaname = current_schema()
+                      AND indexname = :name
+                    LIMIT 1
+                """),
+                {"name": name},
+            ).first()
+            return result is not None
+
     inspector = inspect(engine)
     for table in inspector.get_table_names():
-        if any(index.get("name") == name for index in inspector.get_indexes(table)):
+        if any(
+            index.get("name") == name
+            for index in inspector.get_indexes(table)
+        ):
             return True
-    return False
 
+    return False
 
 def _create_unique_index(
     engine: Engine,
