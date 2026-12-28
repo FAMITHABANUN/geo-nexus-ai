@@ -67,6 +67,7 @@ from sqlalchemy import (
     or_,
     select,
     update,
+    text,
 )
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -304,11 +305,22 @@ def _store_counter(
     )
 
 
-def _begin_immediate(db: Session) -> None:
-    """Start a short serialized SQLite write transaction."""
+def _begin_immediate(db: Session, lock_keys=()) -> None:
+    """Start a serialized transaction for the active database dialect."""
 
     db.rollback()
-    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    connection = db.connection()
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        return
+    if connection.dialect.name == "postgresql":
+        for lock_key in sorted(set(lock_keys)):
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": lock_key},
+            )
+        return
+    raise RuntimeError("Unsupported database dialect for login throttling.")
 
 
 def _run_write_transaction(callback):
@@ -380,7 +392,7 @@ def begin_login_attempt(
 
     def reserve():
         try:
-            _begin_immediate(db)
+            _begin_immediate(db, [f"{scope}:{digest}" for scope, digest in keys])
             now = _utc_now()
 
             if random.random() < PRUNE_PROBABILITY:
@@ -455,7 +467,7 @@ def record_login_failure(
 
     def finalise():
         try:
-            _begin_immediate(db)
+            _begin_immediate(db, [f"{scope}:{digest}" for scope, digest in keys])
             now = _utc_now()
             retry_values = []
 
@@ -520,7 +532,10 @@ def record_login_success(
 
     def release():
         try:
-            _begin_immediate(db)
+            _begin_immediate(db, [
+                f"account:{account_digest}",
+                f"ip:{ip_digest}",
+            ])
             now = _utc_now()
 
             # Account: one serialised read-modify-write, no blind delete.
