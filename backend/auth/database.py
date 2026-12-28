@@ -13,18 +13,21 @@ from backend.auth.config import DATABASE_PATH_OVERRIDE
 BASE_DIR = Path(__file__).resolve().parents[2]
 
 
-# Keep the existing SQLite location as the default for local development.
+# Test and explicit local database-path overrides always take precedence.
+# This prevents an inherited deployment DATABASE_URL from redirecting the
+# isolated test suite to a real Neon database.
 DATABASE_PATH = (
     Path(DATABASE_PATH_OVERRIDE).resolve()
     if DATABASE_PATH_OVERRIDE
     else BASE_DIR / "geo_nexus.db"
 )
 
-# A deployment may provide DATABASE_URL (for example, a Neon PostgreSQL URL).
-# Normalize standard PostgreSQL URLs to the explicitly installed psycopg 3 driver.
 _configured_database_url = os.getenv("DATABASE_URL", "").strip()
 
-if _configured_database_url:
+if DATABASE_PATH_OVERRIDE:
+    DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+elif _configured_database_url:
+    # Normalize standard PostgreSQL URLs to the installed psycopg 3 driver.
     if _configured_database_url.startswith("postgres://"):
         DATABASE_URL = _configured_database_url.replace(
             "postgres://", "postgresql+psycopg://", 1
