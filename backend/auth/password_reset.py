@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -43,6 +43,27 @@ def _digest(scope: str, value: str) -> str:
     ).hexdigest()
 
 
+def _begin_reset_transaction(db: Session, lock_keys) -> None:
+    """Acquire transaction-scoped locks for reset limits on PostgreSQL."""
+
+    db.rollback()
+    connection = db.connection()
+
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        return
+
+    if connection.dialect.name == "postgresql":
+        for lock_key in sorted(set(lock_keys)):
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": lock_key},
+            )
+        return
+
+    raise RuntimeError("Unsupported database dialect for password-reset limits.")
+
+
 def check_password_reset_limit(
     db: Session,
     normalized_email: str,
@@ -55,8 +76,10 @@ def check_password_reset_limit(
 
     for attempt in range(3):
         try:
-            db.rollback()
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            _begin_reset_transaction(db, [
+                f"reset-email:{email_digest}",
+                f"reset-ip:{ip_digest}",
+            ])
 
             now = _utc_now()
             hour_ago = now - REQUEST_WINDOW
